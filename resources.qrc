@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/">
+        <file>appDesk_icon.png</file>
+        <file>blacklist.txt</file>
+        <file>LINESeedKR-Rg.ttf</file>
+    </qresource>
+</RCC>
