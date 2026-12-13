@@ -1,4 +1,15 @@
+.build/
 build/
-logs/
+bin/
+obj/
+*.o
+*.a
+*.so
+
+*.mdb
+*.ldb
+
+Database/Argon2id/phc-winner-argon2-master/
+
 .vscode/
-*.dat
+.idea/
