@@ -1,4 +1,0 @@
-module argon2 {
-    umbrella header "/home/zaharov/programming/Kurs/Database/Argon2id/phc-winner-argon2-master/include/argon2.h"
-    export *
-}
