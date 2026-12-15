@@ -123,6 +123,7 @@ std::string getPasswordError(const char* password, const char* login, bool isAdm
     std::string pass(password);
     std::string user(login ? login : "");
 
+    // Для привилегированных учеток требования строже (УПД.4)
     if (isAdmin) {
         if (pass.length() < 20) {
             return "Пароль администратора: минимум 20 символов!";

@@ -60,6 +60,7 @@ bool isValidRiskFactor(int value) noexcept {
     return value >= 1 && value <= 3;
 }
 
+// Risk = Probability × Vulnerability × Impact (ГОСТ Р ИСО/МЭК 27005)
 bool evaluateRisk(int probability, int vulnerability, int impact, RiskAssessment& out) noexcept {
     if (!isValidRiskFactor(probability) || !isValidRiskFactor(vulnerability) || !isValidRiskFactor(impact)) {
         return false;
@@ -76,6 +77,7 @@ bool evaluateRisk(int probability, int vulnerability, int impact, RiskAssessment
 }
 
 RiskAssessment evaluateAuthRisk(int failedAttempts, bool hasArgon2id, bool isAdminTarget, bool isRapid) noexcept {
+    // P: 3+ попытки — повышенная вероятность, 5+ или быстрый ввод (бот) — максимальная
     int p = 1;
     if (failedAttempts >= 5) {
         p = 3;
@@ -87,9 +89,13 @@ RiskAssessment evaluateAuthRisk(int failedAttempts, bool hasArgon2id, bool isAdm
         p = 3; 
     }
 
+    // V: без Argon2id уязвимость выше
     int v = hasArgon2id ? 2 : 3;
+    
+    // I: атака на админа — максимальный ущерб, на юзера — минимальный
     int i = isAdminTarget ? 3 : 1;
 
+    // Мало попыток + Argon2id + нет бота — уязвимость снижаем
     if (failedAttempts < 3 && hasArgon2id && !isRapid) {
         v = 1;
     }
@@ -106,6 +112,7 @@ bool appendAdminRiskLog(const std::string& logFilePath, const std::string& conte
         return false;
     }
 
+    // В лог пишем и базовый, и адаптивный риск — видно вклад бонусов
     int baseRisk = assessment.probability * assessment.vulnerability * assessment.impact;
 
     out << currentTimestamp()

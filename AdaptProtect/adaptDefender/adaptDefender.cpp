@@ -5,7 +5,7 @@
 
 namespace {
 constexpr int kMaxCounter = 1000000;
-constexpr int kRapidThresholdMs = 800; 
+constexpr int kRapidThresholdMs = 800; // Порог быстрого ввода (мс): отличает бота от человека
 
 int clampScore(int value) noexcept {
     return std::clamp(value, 1, 27); 
@@ -30,6 +30,7 @@ std::int64_t currentEpochSeconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(nowSys).count();
 }
 
+// steady_clock не сохраняется между перезапусками, поэтому для файла переводим в epoch-секунды
 std::int64_t steadyToEpochSeconds(std::chrono::steady_clock::time_point lockUntil,
                                 std::chrono::steady_clock::time_point nowSteady, std::int64_t nowEpoch) {
     if (lockUntil <= nowSteady) {
@@ -104,6 +105,7 @@ AdaptiveDecision buildDecision(AdaptiveState& state, bool hasArgon2id, bool chec
     const auto nowSteady = std::chrono::steady_clock::now();
     const std::int64_t nowEpoch = currentEpochSeconds();
 
+    // Восстанавливаем активную блокировку после перезапуска
     if (state.persisted.lockoutUntilEpochSec > nowEpoch) {
         const auto persistedLockSteady = epochToSteady(state.persisted.lockoutUntilEpochSec, nowSteady, nowEpoch);
         if (persistedLockSteady > state.runtimeLockoutUntil) {
@@ -116,6 +118,7 @@ AdaptiveDecision buildDecision(AdaptiveState& state, bool hasArgon2id, bool chec
     const bool isActuallyRapid = checkRapidRate && isRapidEvent(state, nowSteady);
     const RiskAssessment base = evaluateAuthRisk(state.persisted.failedLogins, hasArgon2id, isAdminTarget, isActuallyRapid);
     
+    // Адаптивные бонусы к базовому риску P×V×I
     int bonus = 0;
     if (isActuallyRapid) {
         bonus += 4;
@@ -146,6 +149,7 @@ AdaptiveDecision buildDecision(AdaptiveState& state, bool hasArgon2id, bool chec
     const bool forceChallenge = (state.persisted.failedLogins == 4);
     const bool forceDelay     = (state.persisted.failedLogins == 3);
 
+    // Блокировка по 5-й попытке или критическому риску (админ — 15 мин, юзер — 3 мин)
     if (forceLockout || adaptiveScore >= 18) {
         int lockSeconds;
 
@@ -232,6 +236,7 @@ AdaptiveDecision registerThreatSignal(AdaptiveState& state, ThreatSignal signal,
 
     AdaptiveDecision decision = buildDecision(state, hasArgon2id, true, isAdminTarget);
 
+    // Сбрасываем счетчики после выдачи блокировки, чтобы после её окончания попытки считались заново
     if (decision.isLockedOut) {
         state.persisted.failedLogins = 0;
         state.persisted.invalidInputs = 0;

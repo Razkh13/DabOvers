@@ -10,6 +10,8 @@
 namespace {
 constexpr int kMaxCounter = 1000000;
 
+// Убирает управляющие символы и скобки: '[' и ']' — разделители секций в файле,
+// их наличие в логине сломало бы парсинг состояния.
 std::string normalizeSourceId(const std::string& raw, const std::string& fallback) 
 {
     std::string clean;
@@ -32,6 +34,7 @@ std::string normalizeSourceId(const std::string& raw, const std::string& fallbac
     return fallback;
 }
 
+// Безопасный парсинг: проверяет, что вся строка — целое число (без хвостов)
 bool parseInt64Safe(const std::string& text, std::int64_t& outValue) {
     if (text.empty()) {
         return false;
@@ -48,6 +51,8 @@ bool parseInt64Safe(const std::string& text, std::int64_t& outValue) {
     return true;
 }
 
+// Атомарная замена файла: сначала rename, если не вышло — через .bak.
+// Защита от потери данных при сбое во время записи.
 bool replaceFileSafely(const std::string& tmpPath, const std::string& targetPath) {
     if (std::rename(tmpPath.c_str(), targetPath.c_str()) == 0) {
         return true;
@@ -69,6 +74,8 @@ bool replaceFileSafely(const std::string& tmpPath, const std::string& targetPath
     return false;
 }
 
+// Формат файла — секции [login] с полями. Карта нужна, чтобы при сохранении
+// одного логина не потерять состояния остальных.
 using StateMap = std::map<std::string, PersistedSecurityState>;
 StateMap readAllStates(const std::string& filePath) {
     StateMap states;
@@ -127,6 +134,8 @@ StateMap readAllStates(const std::string& filePath) {
 }
 } 
 
+// Загружает состояние защиты для конкретного логина.
+// Если секции нет — возвращает пустое состояние (это не ошибка).
 bool loadAdaptiveStorage(const std::string& filePath, const std::string& login, PersistedSecurityState& outState) {
     outState = PersistedSecurityState{};
     outState.sourceId = normalizeSourceId(login, "default-client");
@@ -175,6 +184,7 @@ bool loadAdaptiveStorage(const std::string& filePath, const std::string& login, 
     return true;
 }
 
+// Сохраняет состояние одного логина, сохраняя в файле секции всех остальных
 bool saveAdaptiveStorage(const std::string& filePath, const PersistedSecurityState& state) {
     StateMap allStates = readAllStates(filePath);
     std::string login = normalizeSourceId(state.sourceId, "default-client");

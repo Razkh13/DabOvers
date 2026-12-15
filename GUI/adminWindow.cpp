@@ -63,7 +63,7 @@ int boundedLoginLen(const char (&buf)[N]) noexcept {
 
 QTableWidgetItem* createLoginItem(const QString& login, const Data& currentUser) {
     QTableWidgetItem* item = new QTableWidgetItem();
-    item->setData(Qt::UserRole, login); 
+    item->setData(Qt::UserRole, login); // В UserRole храним настоящий логин (без пометки "Вы")
     
     if (login == QString::fromUtf8(currentUser.Login)) {
         item->setText(login + " (Вы)");
@@ -392,12 +392,12 @@ AdminWindow::AdminWindow(Database* db, const Data& currentUser, QWidget *parent)
         }
     });
 
+    // Автовыход по бездействию (УПД.10): 10 минут без активности — возврат на экран входа
     m_inactivityTimer = new QTimer(this);
     m_inactivityTimer->setInterval(10 * 60 * 1000);
     connect(m_inactivityTimer, &QTimer::timeout, this, &AdminWindow::handleInactivity);
     m_inactivityTimer->start();
 
-    qApp->installEventFilter(this);
     loadData();
 }
 
@@ -743,6 +743,7 @@ void AdminWindow::editSelectedUser() {
 
         user.IsBlocked = user.IsBlocked ? 0 : 1;
 
+    
         if (user.IsBlocked == 0) {
             user.LockoutUntilEpochSec = 0;
             user.FailedAttempts = 0;
@@ -763,6 +764,7 @@ void AdminWindow::editSelectedUser() {
             return;
         }
 
+        // Требования к паролю зависят от роли: админ-пароль строже (УПД.4)
         bool isAdminUser = (user.Role == ROLE_ADMIN || user.IsSuperAdmin);
         ChangePasswordDialog dialog(login, isAdminUser, this);
 
@@ -874,6 +876,7 @@ AdminWindow::~AdminWindow() {
     qApp->removeEventFilter(this);
 }
 
+// Любое движение/клик/клавиша сбрасывают таймер бездействия (УПД.10)
 bool AdminWindow::eventFilter(QObject* obj, QEvent* event) {
     if (event->type() == QEvent::MouseMove ||
         event->type() == QEvent::MouseButtonPress ||
@@ -969,6 +972,7 @@ void AdminWindow::showSecurityLogs() {
         
         QTableWidgetItem* riskItem = new QTableWidgetItem(QString::number(logs[i].riskScore));
         
+       
         if (logs[i].riskScore >= 10) {
             riskItem->setForeground(QBrush(Qt::red));
             riskItem->setFont(QFont("LINE Seed KR", 10, QFont::Bold));

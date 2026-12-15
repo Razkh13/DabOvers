@@ -22,6 +22,7 @@ std::int64_t currentEpochSeconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
+// Округление вверх: 0.5 сек -> 1 сек, чтобы таймер не показал "0 сек" пока блокировка ещё активна
 int remainingLockSeconds(std::int64_t lockUntilSec) {
     const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     const std::int64_t lockUntilMs = lockUntilSec * 1000;
@@ -35,7 +36,9 @@ int remainingLockSeconds(std::int64_t lockUntilSec) {
 QString formatLockoutText(int remSec) {
     return QString("Слишком много попыток, попробуйте через %1 секунд.").arg(remSec);
 }
-} 
+}
+
+// Поле ввода пароля с защитой от копирования (но вставка разрешена по NIST SP 800-63B)
 class SecurePasswordEdit : public QLineEdit {
 public:
     explicit SecurePasswordEdit(QWidget* parent = nullptr) : QLineEdit(parent) {
@@ -52,6 +55,7 @@ protected:
             return;
         }
         
+        // Блокировка Shift+стрелки: иначе можно выделить пароль с клавиатуры и скопировать
         if (event->modifiers() & Qt::ShiftModifier) 
         {
             int key = event->key();
@@ -267,6 +271,7 @@ LoginWindow::LoginWindow(Database* db, QWidget *parent) : QWidget(parent), m_db(
     connect(toRegBtn, &QPushButton::clicked, [this]() { m_regStatusLabel->clear(); m_stackedWidget->setCurrentIndex(1); });
     connect(backBtn, &QPushButton::clicked, [this]() { m_statusLabel->clear(); m_stackedWidget->setCurrentIndex(0); });
 
+    // При смене логина мгновенно пересчитываем состояние блокировки для него
     connect(m_loginEdit, &QLineEdit::textChanged, this, &LoginWindow::refreshLoginLockoutUI);
 
     if (m_db->getUsersCount() == 0) 
@@ -286,6 +291,7 @@ void LoginWindow::refreshLoginLockoutUI() {
 
     const std::int64_t now = currentEpochSeconds();
 
+    // m_userLockoutsUntil хранит блокировки, выданные в этой сессии — нужны, чтобы не читать БД на каждый чих
     std::int64_t lockUntil = 0;
     auto it = m_userLockoutsUntil.find(login);
     if (it != m_userLockoutsUntil.end()) {
@@ -328,6 +334,7 @@ void LoginWindow::handleLogin() {
 
     if (found) 
     {
+        // Берём максимум из блокировки в БД и из локальной карты (вдруг БД не успели обновить)
         std::int64_t effectiveLockUntil = candidate.LockoutUntilEpochSec;
         auto lockIt = m_userLockoutsUntil.find(login);
         if (lockIt != m_userLockoutsUntil.end() && lockIt->second > effectiveLockUntil) {
@@ -351,6 +358,7 @@ void LoginWindow::handleLogin() {
 
         if (verifyUserPassword(candidate, pass.c_str())) 
         {
+            // Запоминаем время прошлого входа до обновления — покажем его в приветствии
             std::int64_t prevLoginTime = candidate.LastLoginTime;
             
             candidate.LastLoginTime = now;
@@ -405,6 +413,7 @@ void LoginWindow::handleLogin() {
 
             this->close();
         } else {
+            // Инициализация AdaptiveState для этого логина при первом промахе
             auto [stateIt, inserted] = m_userStates.try_emplace(login);
             AdaptiveState& userState = stateIt->second;
             
@@ -413,6 +422,7 @@ void LoginWindow::handleLogin() {
                 PersistedSecurityState persisted{};
                 loadAdaptiveStorage("session_state.dat", login, persisted);
                 initAdaptiveFromPersisted(userState, persisted);
+                // Синхронизируем состояние из БД (если оно там больше — берём его)
                 if (candidate.FailedAttempts > userState.persisted.failedLogins) {
                     userState.persisted.failedLogins = candidate.FailedAttempts;
                 }
@@ -428,6 +438,7 @@ void LoginWindow::handleLogin() {
             candidate.LockoutUntilEpochSec = userState.persisted.lockoutUntilEpochSec;
 
             if (decision.isLockedOut) {
+                // Обычных админов (не Главного) после блокировки помечаем IsBlocked — разблокирует только Главный
                 if (candidate.Role == ROLE_ADMIN && !candidate.IsSuperAdmin) {
                     candidate.IsBlocked = 1;
                     candidate.LockoutUntilEpochSec = 0;
@@ -462,10 +473,11 @@ void LoginWindow::handleLogin() {
             m_db->addLog(log);
         }
     } else {
+        // Логина нет в БД — защита от перебора несуществующих логинов
         auto lockIt = m_userLockoutsUntil.find(login);
         int remSec = 0;
         if (lockIt != m_userLockoutsUntil.end()) {
-        remSec = remainingLockSeconds(lockIt->second);
+            remSec = remainingLockSeconds(lockIt->second);
         }
 
         if (remSec > 0) {
@@ -492,6 +504,7 @@ void LoginWindow::handleLogin() {
 void LoginWindow::updateLockoutTimer() {
     const std::int64_t now = currentEpochSeconds();
 
+    // Чистим истёкшие блокировки; для удалённых из БД логинов сносим и state
     for (auto it = m_userLockoutsUntil.begin(); it != m_userLockoutsUntil.end(); ) {
         if (it->second <= now) {
             Data tmp{};
