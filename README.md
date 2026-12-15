@@ -1,5 +1,6 @@
 🛡️ **DabOvers: Программа для хранения базы данных пользователей с адаптивной защитой**
 
+**Описание проекта:**
 DabOvers — это десктопное приложение на C++ (с использованием фреймворка Qt5). Программа представляет собой локальную базу данных учетных записей (логины, пароли, роли), которая хранится в бинарном файле. Главная особенность проекта — продвинутая система безопасности, адаптивная защита от взлома и оценка рисков.
 
 **Основные возможности и безопасность:**
@@ -17,26 +18,38 @@ DabOvers — это десктопное приложение на C++ (с ис�
 - Контейнеризация: Docker
 
 **Как запустить программу (через Docker):**
-Для работы нужен установленный Docker. Программа работает на Linux, и чтобы открылось окно, нужно пробросить графический интерфейс. 
+Для работы нужен установленный Docker. Программа работает на Linux, и чтобы открылось окно, нужно пробросить графический интерфейс.
 Примечание: В Docker библиотека Argon2 устанавливается автоматически.
 
 1. Соберите контейнер (в папке с проектом):
-   docker build -t dabovers .
+
+```bash
+docker build -t dabovers .
+```
 
 2. Разрешите контейнеру показывать окна:
-   xhost +local:docker
+
+```bash
+xhost +local:docker
+```
 
 3. Запустите программу:
-   docker run -it --rm -e DISPLAY=$DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix dabovers
+
+```bash
+docker run -it --rm -e DISPLAY=$DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix dabovers
+```
 
 **Как запустить локально (без Docker):**
 Если у вас Linux и установлены зависимости (Qt5, CMake), выполните в терминале:
-   sudo apt install qtbase5-dev libargon2-dev cmake build-essential
-   cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
-   cmake --build build
-   ./build/DabOvers
 
-**Важно про Argon2:** 
+```bash
+sudo apt install qtbase5-dev libargon2-dev cmake build-essential
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+./build/DabOvers
+```
+
+**Важно про Argon2:**
 Бинарные файлы библиотеки Argon2 (например, `libargon2.a`) добавлены в файл `.gitignore` и не хранятся в репозитории (чтобы не раздувать проект бинарниками). Для локальной сборки вам необходимо установить её в систему (например, командой `sudo apt install libargon2-dev`).
 
 **Как пользоваться:**
