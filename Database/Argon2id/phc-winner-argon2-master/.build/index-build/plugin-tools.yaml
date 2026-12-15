@@ -1,0 +1,22 @@
+client:
+  name: basic
+  file-system: device-agnostic
+tools: {}
+targets:
+  "PackageStructure": ["<PackageStructure>"]
+  "argon2-x86_64-unknown-linux-gnu-debug.module": ["<argon2-x86_64-unknown-linux-gnu-debug.module>"]
+  "main": []
+  "test": []
+default: "main"
+nodes:
+  "/home/zaharov/programming/Kurs/Database/Argon2id/phc-winner-argon2-master/":
+    is-directory-structure: true
+    content-exclusion-patterns: [".git",".build"]
+commands:
+  "PackageStructure":
+    tool: package-structure-tool
+    inputs: ["/home/zaharov/programming/Kurs/Database/Argon2id/phc-winner-argon2-master/","/home/zaharov/programming/Kurs/Database/Argon2id/phc-winner-argon2-master/Package.swift","/home/zaharov/programming/Kurs/Database/Argon2id/phc-winner-argon2-master/Package.resolved"]
+    outputs: ["<PackageStructure>"]
+    description: "Planning build"
+    allow-missing-inputs: true
+

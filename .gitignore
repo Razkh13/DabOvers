@@ -1,15 +1,17 @@
-.build/
 build/
-bin/
-obj/
 *.o
-*.a
-*.so
-
-*.mdb
-*.ldb
-
-Database/Argon2id/phc-winner-argon2-master/
+*.obj
+DabOvers
 
 .vscode/
 .idea/
+
+logs/
+*.dat
+*.log
+*.tmp
+*.bak
+
+libargon2.a
+libargon2.so*
+argon2.h
