@@ -10,9 +10,7 @@ struct PersistedSecurityState {
     std::int64_t lockoutUntilEpochSec = 0; 
 };
 
-bool loadAdaptiveStorage(const std::string& filePath,
-                         const std::string& login,
+bool loadAdaptiveStorage(const std::string& filePath, const std::string& login,
                          PersistedSecurityState& outState);
 
-bool saveAdaptiveStorage(const std::string& filePath,
-                         const PersistedSecurityState& state);
+bool saveAdaptiveStorage(const std::string& filePath, const PersistedSecurityState& state);

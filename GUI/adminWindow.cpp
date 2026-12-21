@@ -63,7 +63,7 @@ int boundedLoginLen(const char (&buf)[N]) noexcept {
 
 QTableWidgetItem* createLoginItem(const QString& login, const Data& currentUser) {
     QTableWidgetItem* item = new QTableWidgetItem();
-    item->setData(Qt::UserRole, login); // В UserRole храним настоящий логин (без пометки "Вы")
+    item->setData(Qt::UserRole, login); 
     
     if (login == QString::fromUtf8(currentUser.Login)) {
         item->setText(login + " (Вы)");
@@ -392,7 +392,7 @@ AdminWindow::AdminWindow(Database* db, const Data& currentUser, QWidget *parent)
         }
     });
 
-    // Автовыход по бездействию (УПД.10): 10 минут без активности — возврат на экран входа
+    // Автовыход при 10 минутах бездействия
     m_inactivityTimer = new QTimer(this);
     m_inactivityTimer->setInterval(10 * 60 * 1000);
     connect(m_inactivityTimer, &QTimer::timeout, this, &AdminWindow::handleInactivity);
@@ -764,7 +764,6 @@ void AdminWindow::editSelectedUser() {
             return;
         }
 
-        // Требования к паролю зависят от роли: админ-пароль строже (УПД.4)
         bool isAdminUser = (user.Role == ROLE_ADMIN || user.IsSuperAdmin);
         ChangePasswordDialog dialog(login, isAdminUser, this);
 
@@ -876,7 +875,7 @@ AdminWindow::~AdminWindow() {
     qApp->removeEventFilter(this);
 }
 
-// Любое движение/клик/клавиша сбрасывают таймер бездействия (УПД.10)
+// Сброс таймера бездействия при активности пользователя
 bool AdminWindow::eventFilter(QObject* obj, QEvent* event) {
     if (event->type() == QEvent::MouseMove ||
         event->type() == QEvent::MouseButtonPress ||
@@ -893,7 +892,7 @@ void AdminWindow::handleInactivity() {
     m_inactivityTimer->stop();
     
     QMessageBox::warning(this, "Безопасность", 
-        "Сеанс завершен из-за длительного бездействия (УПД.10).\n"
+        "Сеанс завершен из-за длительного бездействия.\n"
         "Пожалуйста, авторизуйтесь снова.");
 
     LoginWindow* loginWin = new LoginWindow(m_db);
@@ -956,12 +955,8 @@ void AdminWindow::showSecurityLogs() {
     for (size_t i = 0; i < logs.size(); ++i) {
         std::time_t t = static_cast<std::time_t>(logs[i].timestamp);
         std::tm tmBuf{};
-        
-        #if defined(_WIN32)
-        localtime_s(&tmBuf, &t);
-        #else
+
         localtime_r(&t, &tmBuf);
-        #endif
         
         char timeStr[64];
         std::strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M:%S", &tmBuf);

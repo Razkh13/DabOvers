@@ -7,6 +7,7 @@ namespace {
 constexpr int kMaxCounter = 1000000;
 constexpr int kRapidThresholdMs = 800; // Порог быстрого ввода (мс): отличает бота от человека
 
+// Ограничение итогового балла риска диапазоном P*V*I (1..27)
 int clampScore(int value) noexcept {
     return std::clamp(value, 1, 27); 
 }
@@ -76,6 +77,7 @@ const char* signalTag(ThreatSignal signal) noexcept {
     return "UBI_UNKNOWN";
 }
 
+// Фиксация события в журнале (ориентир: ФСТЭК № 21, ОЦЛ / АНЗ)
 void writeAdminLog(const std::string& logPath, const char* tag, const AdaptiveDecision& decision) {
     if (logPath.empty()) {
         return;
@@ -86,6 +88,7 @@ void writeAdminLog(const std::string& logPath, const char* tag, const AdaptiveDe
     appendAdminRiskLog(logPath, tag, effective);
 }
 
+// Сохранение состояния на диск (ориентир: ФСТЭК № 21, ОЦЛ)
 bool persistStateIfRequested(AdaptiveState& state, const std::string& storagePath, std::chrono::steady_clock::time_point nowSteady) {
     if (storagePath.empty()) {
         return true;
@@ -105,7 +108,7 @@ AdaptiveDecision buildDecision(AdaptiveState& state, bool hasArgon2id, bool chec
     const auto nowSteady = std::chrono::steady_clock::now();
     const std::int64_t nowEpoch = currentEpochSeconds();
 
-    // Восстанавливаем активную блокировку после перезапуска
+    // Восстановление блокировки после рестарта (ориентир: ФСТЭК № 21, ИАФ.4)
     if (state.persisted.lockoutUntilEpochSec > nowEpoch) {
         const auto persistedLockSteady = epochToSteady(state.persisted.lockoutUntilEpochSec, nowSteady, nowEpoch);
         if (persistedLockSteady > state.runtimeLockoutUntil) {
@@ -134,6 +137,7 @@ AdaptiveDecision buildDecision(AdaptiveState& state, bool hasArgon2id, bool chec
     decision.adaptiveScore = adaptiveScore;
     decision.adaptiveLevel = adaptiveLevel;
 
+    // Активная блокировка не позволяет продолжать перебор паролей
     if (nowSteady < state.runtimeLockoutUntil) {
         const auto remSec = std::chrono::duration_cast<std::chrono::seconds>(state.runtimeLockoutUntil - nowSteady).count();
         decision.isLockedOut = true;
@@ -149,7 +153,7 @@ AdaptiveDecision buildDecision(AdaptiveState& state, bool hasArgon2id, bool chec
     const bool forceChallenge = (state.persisted.failedLogins == 4);
     const bool forceDelay     = (state.persisted.failedLogins == 3);
 
-    // Блокировка по 5-й попытке или критическому риску (админ — 15 мин, юзер — 3 мин)
+    // ФСТЭК № 21: ИАФ.4 — блокировка по 5-й попытке или критическому риску (админ — 15 мин, юзер — 3 мин)
     if (forceLockout || adaptiveScore >= 18) {
         int lockSeconds;
 
@@ -169,6 +173,7 @@ AdaptiveDecision buildDecision(AdaptiveState& state, bool hasArgon2id, bool chec
 
         return decision;
 
+    // ФСТЭК № 21: ИАФ.4 — эскалация защиты при росте числа ошибок
     } else if (forceChallenge || adaptiveScore >= 10) { 
         decision.action = DefenseAction::AdditionalChallenge;
         decision.delaySeconds = 10;

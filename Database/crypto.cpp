@@ -23,7 +23,7 @@ bool hashUserPassword(const char* password, Data& outUser) {
         outUser.Salt[i] = static_cast<unsigned char>(rd());
     }
 
-    // Argon2id: 2 итерации, 64 МБ памяти. Защита от брутфорса на GPU/ASIC.
+    // Argon2id: 2 итерации, 64 МБ памяти 
     int res = argon2id_hash_encoded(
         2, 65536, 1,
         password, std::strlen(password),
@@ -55,12 +55,12 @@ std::string getLoginError(const char* login, bool isAdmin) {
 
     std::string str(login);
     
-    // Запрет стандартных имен (УПД.4 / защита от словарных атак)
+    // Проверка логинов админа по словарю (ориентир: ФСТЭК № 21)
     if (isAdmin) {
         std::string lowerStr = str;
         std::transform(lowerStr.begin(), lowerStr.end(), lowerStr.begin(), ::tolower);
-        if (lowerStr == "admin" || lowerStr == "root" || lowerStr == "administrator" || lowerStr == "sysadmin") {
-            return "Запрещено использовать стандартные логины (admin, root и т.д.).";
+        if (g_blocklist.find(lowerStr) != g_blocklist.end()) {
+            return "Этот логин запрещён (найден в чёрном списке).";
         }
     }
 
@@ -92,10 +92,10 @@ bool isValidLogin(const char* login) {
     return getLoginError(login, false).empty();
 }
 
-// Загрузка черного списка из ресурсов программы (QFile)
 bool loadBlocklist(const char* filename) {
     if (!filename) return false;
     QFile file(QString::fromUtf8(filename));
+
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         return false;
     }
@@ -106,8 +106,9 @@ bool loadBlocklist(const char* filename) {
         QString qline = in.readLine();
         if (!qline.isEmpty()) {
             std::string line = qline.trimmed().toStdString();
-            std::transform(line.begin(), line.end(), line.begin(), 
-                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            std::transform(line.begin(), line.end(), line.begin(), [](unsigned char c) { 
+                return static_cast<char>(std::tolower(c)); });
+
             g_blocklist.insert(line);
         }
     }
@@ -120,10 +121,11 @@ std::string getPasswordError(const char* password, const char* login, bool isAdm
     if (password == nullptr || password[0] == '\0') {
         return "Пароль не может быть пустым.";
     }
+
     std::string pass(password);
     std::string user(login ? login : "");
 
-    // Для привилегированных учеток требования строже (УПД.4)
+    // Политика сложности паролей (ориентир: ИАФ.2 / ИАФ.6)
     if (isAdmin) {
         if (pass.length() < 20) {
             return "Пароль администратора: минимум 20 символов!";
@@ -145,24 +147,25 @@ std::string getPasswordError(const char* password, const char* login, bool isAdm
     }
 
     std::string lowerPass = pass;
-    std::transform(lowerPass.begin(), lowerPass.end(), lowerPass.begin(),
-        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::transform(lowerPass.begin(), lowerPass.end(), lowerPass.begin(), [](unsigned char c) { 
+        return static_cast<char>(std::tolower(c)); 
+    });
 
     if (!user.empty()) {
         std::string lowerUser = user;
-        std::transform(lowerUser.begin(), lowerUser.end(), lowerUser.begin(),
-            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        std::transform(lowerUser.begin(), lowerUser.end(), lowerUser.begin(), [](unsigned char c) { 
+            return static_cast<char>(std::tolower(c)); 
+        });
+
         if (lowerPass.find(lowerUser) != std::string::npos) {
             return "Пароль не должен содержать ваш логин.";
         }
     }
 
-    // Проверка по словарю скомпрометированных паролей
     if (g_blocklist.find(lowerPass) != g_blocklist.end()) {
         return "Этот пароль слишком простой (найден в базе ненадежных паролей).";
     }
 
-    // Требования к сложности только для админов (УПД.4)
     if (isAdmin) {
         bool hasUpper = false, hasLower = false, hasDigit = false, hasSpecial = false;
         for (unsigned char ch : pass) {
@@ -171,6 +174,7 @@ std::string getPasswordError(const char* password, const char* login, bool isAdm
             else if (std::isdigit(ch)) hasDigit = true;
             else if (std::ispunct(ch)) hasSpecial = true;
         }
+
         if (!hasUpper || !hasLower || !hasDigit || !hasSpecial) {
             return "Пароль админа ОБЯЗАН содержать: заглавные, строчные, цифры и спецсимволы (!@# и т.д.).";
         }

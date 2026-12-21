@@ -22,6 +22,7 @@ int main(int argc, char *argv[]) {
     QApplication::setApplicationName("DabOvers");
     QApplication::setDesktopFileName("DabOvers");
 
+    // Защита от одновременного запуска нескольких экземпляров
     QString lockPath = QDir::tempPath() + "/DabOvers.lock";
     QLockFile lockFile(lockPath);
     
@@ -43,7 +44,6 @@ int main(int argc, char *argv[]) {
         QStringList fontFamilies = QFontDatabase::applicationFontFamilies(fontId);
         if (!fontFamilies.isEmpty()) {
             QString fontName = fontFamilies.at(0);
-            qDebug() << "Шрифт успешно загружен! Внутреннее имя:" << fontName;
             
             QFont appFont(fontName);
             appFont.setPointSize(10); 

@@ -4,6 +4,7 @@
 #include "dataAboutSession.h"
 #include "riskAssessment/risk.h"
 
+// ФСТЭК № 21: ИАФ.4 (логика мер реагирования)
 enum class DefenseAction {
     None,
     ShortDelay,
@@ -12,6 +13,7 @@ enum class DefenseAction {
     TemporaryLockout
 };
 
+// Сигналы для аудита/адаптации (ориентир: ФСТЭК № 21, ОЦЛ / АНЗ)
 enum class ThreatSignal {
     AuthFailed,    
     InvalidInput,   
@@ -40,6 +42,8 @@ void initAdaptiveFromPersisted(AdaptiveState& state, const PersistedSecurityStat
 void initAdaptiveFromPersisted(AdaptiveState& state, const std::string& storagePath, const std::string& login);
 
 AdaptiveDecision evaluateAdaptiveState(const AdaptiveState& state, bool hasArgon2id = true, bool isAdminTarget = false);
+
+// ФСТЭК № 21: ИАФ.4 + фиксация события в журнале
 AdaptiveDecision registerThreatSignal(AdaptiveState& state, ThreatSignal signal, bool hasArgon2id = true,
         const std::string& storagePath = "", const std::string& adminLogPath = "", bool isAdminTarget = false);
 void recordSuccessfulLogin(AdaptiveState& state, const std::string& storagePath = "");
