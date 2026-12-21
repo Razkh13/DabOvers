@@ -365,6 +365,7 @@ void LoginWindow::handleLogin() {
                 m_userStates.erase(stateIt);
             } else {
                 AdaptiveState cleanState{};
+                cleanState.persisted.sourceId = login;
                 recordSuccessfulLogin(cleanState, "session_state.dat");
             }
             m_userLockoutsUntil.erase(login);
@@ -465,8 +466,28 @@ void LoginWindow::handleLogin() {
             return;
         }
 
-        AdaptiveState& unknownUserState = m_userStates[login];
-        AdaptiveDecision decision = registerThreatSignal (unknownUserState, ThreatSignal::AuthFailed, true, "", "", false);
+        // ФСТЭК № 21: ИАФ.4 — перебор несуществующих логинов с сохранением состояния
+        auto [stateIt, inserted] = m_userStates.try_emplace(login);
+        AdaptiveState& unknownUserState = stateIt->second;
+        if (inserted) {
+            PersistedSecurityState persisted{};
+            loadAdaptiveStorage("session_state.dat", login, persisted);
+            initAdaptiveFromPersisted(unknownUserState, persisted);
+        }
+
+        // Восстановление блокировки из session_state.dat после перезапуска (ФСТЭК № 21: ОЦЛ)
+        const int persistedRem = remainingLockSeconds(unknownUserState.persisted.lockoutUntilEpochSec);
+        if (persistedRem > 0) {
+            m_userLockoutsUntil[login] = now + persistedRem;
+            m_statusLabel->setText(formatLockoutText(persistedRem));
+            m_loginBtn->setEnabled(false);
+            return;
+        }
+
+        // ФСТЭК № 21: ИАФ.4 — эскалация защиты при переборе несуществующего логина
+        AdaptiveDecision decision = registerThreatSignal(
+            unknownUserState, ThreatSignal::AuthFailed, true,
+            "session_state.dat", "logs/admin_risk.log", false);
 
         if (decision.isLockedOut || decision.delaySeconds > 0) {
             const int waitSec = decision.remainingLockSeconds > 0 ? decision.remainingLockSeconds : decision.delaySeconds;
@@ -476,18 +497,24 @@ void LoginWindow::handleLogin() {
         } else {
             m_statusLabel->setText("Неверный логин или пароль.");
         }
+
+        // ФСТЭК № 21: ОЦЛ — фиксация события в журнале безопасности
+        LogEntry log{};
+        log.timestamp = now;
+        std::strncpy(log.eventType, "LOGIN_FAIL", sizeof(log.eventType) - 1);
+        std::strncpy(log.username, login.c_str(), sizeof(log.username) - 1);
+        log.riskScore = decision.adaptiveScore;
+        log.lockoutSeconds = decision.isLockedOut ? decision.remainingLockSeconds : decision.delaySeconds;
+        m_db->addLog(log);
     }
 }
 
 void LoginWindow::updateLockoutTimer() {
     const std::int64_t now = currentEpochSeconds();
 
+    // ФСТЭК № 21: ИАФ.4 — не сбрасывать счётчики несуществующего логина при истечении задержки
     for (auto it = m_userLockoutsUntil.begin(); it != m_userLockoutsUntil.end(); ) {
         if (it->second <= now) {
-            Data tmp{};
-            if (!m_db->getUser(it->first.c_str(), tmp)) {
-                m_userStates.erase(it->first);
-            }
             it = m_userLockoutsUntil.erase(it);
         } else {
             ++it;
