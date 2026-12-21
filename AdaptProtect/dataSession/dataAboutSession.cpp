@@ -8,6 +8,8 @@
 #include <string>
 #include <sys/stat.h>
 #include <type_traits>
+#include <exception>
+#include <iostream>
 
 namespace {
 constexpr int kMaxCounter = 1000000;
@@ -67,31 +69,37 @@ using StateMap = std::map<std::string, PersistedSecurityState>;
 
 StateMap readAllStates(const std::string& filePath) {
     StateMap states;
-    std::ifstream in(filePath, std::ios::binary);
-    if (!in.is_open()) return states;
+    try {
+        std::ifstream in(filePath, std::ios::binary);
+        if (!in.is_open()) return states;
 
-    BinaryStateHeader header{};
-    if (!in.read(reinterpret_cast<char*>(&header), sizeof(header))) return states;
-    if (std::memcmp(header.magic, kMagic, sizeof(kMagic)) != 0 ||
-        header.version != kFormatVersion) {
-        return states; 
+        BinaryStateHeader header{};
+        if (!in.read(reinterpret_cast<char*>(&header), sizeof(header))) return states;
+        if (std::memcmp(header.magic, kMagic, sizeof(kMagic)) != 0 ||
+            header.version != kFormatVersion) {
+            return states; 
+        }
+
+        BinaryStateRecord rec{};
+        while (in.read(reinterpret_cast<char*>(&rec), sizeof(rec))) {
+            rec.login[kMaxLoginLen - 1] = '\0';
+            std::string login = normalizeSourceId(std::string(rec.login), "default-client");
+
+            PersistedSecurityState st{};
+            st.sourceId = login;
+            st.failedLogins   = std::clamp(static_cast<int>(rec.failedLogins), 0, kMaxCounter);
+            st.invalidInputs  = std::clamp(static_cast<int>(rec.invalidInputs), 0, kMaxCounter);
+            st.ioErrors       = std::clamp(static_cast<int>(rec.ioErrors), 0, kMaxCounter);
+            st.lockoutUntilEpochSec = std::max<std::int64_t>(0, rec.lockoutUntilEpochSec);
+
+            states[login] = st;
+        }
+        return states;
     }
-
-    BinaryStateRecord rec{};
-    while (in.read(reinterpret_cast<char*>(&rec), sizeof(rec))) {
-        rec.login[kMaxLoginLen - 1] = '\0';
-        std::string login = normalizeSourceId(std::string(rec.login), "default-client");
-
-        PersistedSecurityState st{};
-        st.sourceId = login;
-        st.failedLogins   = std::clamp(static_cast<int>(rec.failedLogins), 0, kMaxCounter);
-        st.invalidInputs  = std::clamp(static_cast<int>(rec.invalidInputs), 0, kMaxCounter);
-        st.ioErrors       = std::clamp(static_cast<int>(rec.ioErrors), 0, kMaxCounter);
-        st.lockoutUntilEpochSec = std::max<std::int64_t>(0, rec.lockoutUntilEpochSec);
-
-        states[login] = st;
+    catch (const std::exception& e) {
+        std::cerr << "readAllStates: " << e.what() << std::endl;
+        return states;
     }
-    return states;
 }
 } 
 
@@ -99,76 +107,89 @@ StateMap readAllStates(const std::string& filePath) {
 bool loadAdaptiveStorage(const std::string& filePath,
                          const std::string& login,
                          PersistedSecurityState& outState) {
-    outState = PersistedSecurityState{};
-    outState.sourceId = normalizeSourceId(login, "default-client");
+    try {
+        outState = PersistedSecurityState{};
+        outState.sourceId = normalizeSourceId(login, "default-client");
 
-    std::ifstream in(filePath, std::ios::binary);
-    if (!in.is_open()) return true;
+        std::ifstream in(filePath, std::ios::binary);
+        if (!in.is_open()) return true;
 
-    BinaryStateHeader header{};
-    if (!in.read(reinterpret_cast<char*>(&header), sizeof(header))) return true;
-    if (std::memcmp(header.magic, kMagic, sizeof(kMagic)) != 0 ||
-        header.version != kFormatVersion) {
+        BinaryStateHeader header{};
+        if (!in.read(reinterpret_cast<char*>(&header), sizeof(header))) return true;
+        if (std::memcmp(header.magic, kMagic, sizeof(kMagic)) != 0 ||
+            header.version != kFormatVersion) {
+            return true;
+        }
+
+        BinaryStateRecord rec{};
+        while (in.read(reinterpret_cast<char*>(&rec), sizeof(rec))) {
+            rec.login[kMaxLoginLen - 1] = '\0';
+            std::string recLogin = normalizeSourceId(std::string(rec.login), "default-client");
+            if (recLogin == outState.sourceId) {
+                outState.failedLogins   = std::clamp(static_cast<int>(rec.failedLogins), 0, kMaxCounter);
+                outState.invalidInputs  = std::clamp(static_cast<int>(rec.invalidInputs), 0, kMaxCounter);
+                outState.ioErrors       = std::clamp(static_cast<int>(rec.ioErrors), 0, kMaxCounter);
+                outState.lockoutUntilEpochSec = std::max<std::int64_t>(0, rec.lockoutUntilEpochSec);
+                break;
+            }
+        }
         return true;
     }
-
-    BinaryStateRecord rec{};
-    while (in.read(reinterpret_cast<char*>(&rec), sizeof(rec))) {
-        rec.login[kMaxLoginLen - 1] = '\0';
-        std::string recLogin = normalizeSourceId(std::string(rec.login), "default-client");
-        if (recLogin == outState.sourceId) {
-            outState.failedLogins   = std::clamp(static_cast<int>(rec.failedLogins), 0, kMaxCounter);
-            outState.invalidInputs  = std::clamp(static_cast<int>(rec.invalidInputs), 0, kMaxCounter);
-            outState.ioErrors       = std::clamp(static_cast<int>(rec.ioErrors), 0, kMaxCounter);
-            outState.lockoutUntilEpochSec = std::max<std::int64_t>(0, rec.lockoutUntilEpochSec);
-            break;
-        }
+    catch (const std::exception& e) {
+        std::cerr << "loadAdaptiveStorage: " << e.what() << std::endl;
+        outState = PersistedSecurityState{};
+        return false;
     }
-    return true;
 }
 
 // ФСТЭК № 21: ОЦЛ (персистентность состояния)
 bool saveAdaptiveStorage(const std::string& filePath, const PersistedSecurityState& state) {
-    StateMap allStates = readAllStates(filePath);
-    std::string login = normalizeSourceId(state.sourceId, "default-client");
+    try {
+        StateMap allStates = readAllStates(filePath);
+        std::string login = normalizeSourceId(state.sourceId, "default-client");
 
-    PersistedSecurityState clean = state;
-    clean.sourceId = login;
-    clean.failedLogins  = std::clamp(clean.failedLogins, 0, kMaxCounter);
-    clean.invalidInputs = std::clamp(clean.invalidInputs, 0, kMaxCounter);
-    clean.ioErrors      = std::clamp(clean.ioErrors, 0, kMaxCounter);
-    clean.lockoutUntilEpochSec = std::max<std::int64_t>(0, clean.lockoutUntilEpochSec);
+        PersistedSecurityState clean = state;
+        clean.sourceId = login;
+        clean.failedLogins  = std::clamp(clean.failedLogins, 0, kMaxCounter);
+        clean.invalidInputs = std::clamp(clean.invalidInputs, 0, kMaxCounter);
+        clean.ioErrors      = std::clamp(clean.ioErrors, 0, kMaxCounter);
+        clean.lockoutUntilEpochSec = std::max<std::int64_t>(0, clean.lockoutUntilEpochSec);
 
-    allStates[login] = clean;
+        allStates[login] = clean;
 
-    const std::string tmpPath = filePath + ".tmp";
-    {
-        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
-        if (!out.is_open()) return false;
+        const std::string tmpPath = filePath + ".tmp";
+        {
+            std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+            if (!out.is_open()) return false;
 
-        BinaryStateHeader header{};
-        std::memcpy(header.magic, kMagic, sizeof(kMagic));
-        header.version = kFormatVersion;
-        out.write(reinterpret_cast<const char*>(&header), sizeof(header));
+            BinaryStateHeader header{};
+            std::memcpy(header.magic, kMagic, sizeof(kMagic));
+            header.version = kFormatVersion;
+            out.write(reinterpret_cast<const char*>(&header), sizeof(header));
 
-        for (const auto& pair : allStates) {
-            BinaryStateRecord rec{};
-            std::strncpy(rec.login, pair.first.c_str(), sizeof(rec.login) - 1);
-            rec.login[sizeof(rec.login) - 1] = '\0';
-            rec.lockoutUntilEpochSec = std::max<std::int64_t>(0, pair.second.lockoutUntilEpochSec);
-            rec.failedLogins  = static_cast<std::int32_t>(std::clamp(pair.second.failedLogins, 0, kMaxCounter));
-            rec.invalidInputs = static_cast<std::int32_t>(std::clamp(pair.second.invalidInputs, 0, kMaxCounter));
-            rec.ioErrors      = static_cast<std::int32_t>(std::clamp(pair.second.ioErrors, 0, kMaxCounter));
-            out.write(reinterpret_cast<const char*>(&rec), sizeof(rec));
+            for (const auto& pair : allStates) {
+                BinaryStateRecord rec{};
+                std::strncpy(rec.login, pair.first.c_str(), sizeof(rec.login) - 1);
+                rec.login[sizeof(rec.login) - 1] = '\0';
+                rec.lockoutUntilEpochSec = std::max<std::int64_t>(0, pair.second.lockoutUntilEpochSec);
+                rec.failedLogins  = static_cast<std::int32_t>(std::clamp(pair.second.failedLogins, 0, kMaxCounter));
+                rec.invalidInputs = static_cast<std::int32_t>(std::clamp(pair.second.invalidInputs, 0, kMaxCounter));
+                rec.ioErrors      = static_cast<std::int32_t>(std::clamp(pair.second.ioErrors, 0, kMaxCounter));
+                out.write(reinterpret_cast<const char*>(&rec), sizeof(rec));
+            }
+
+            out.flush();
+            if (!out.good()) {
+                out.close();
+                std::remove(tmpPath.c_str());
+                return false;
+            }
         }
 
-        out.flush();
-        if (!out.good()) {
-            out.close();
-            std::remove(tmpPath.c_str());
-            return false;
-        }
+        return replaceFileSafely(tmpPath, filePath);
     }
-
-    return replaceFileSafely(tmpPath, filePath);
+    catch (const std::exception& e) {
+        std::cerr << "saveAdaptiveStorage: " << e.what() << std::endl;
+        return false;
+    }
 }
