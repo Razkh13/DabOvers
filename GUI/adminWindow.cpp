@@ -28,6 +28,7 @@
 #include <chrono>
 #include "LoginWindow.h"
 #include <QApplication>
+#include <exception>
 
 namespace {
 
@@ -398,114 +399,27 @@ AdminWindow::AdminWindow(Database* db, const Data& currentUser, QWidget *parent)
     connect(m_inactivityTimer, &QTimer::timeout, this, &AdminWindow::handleInactivity);
     m_inactivityTimer->start();
 
+    qApp->installEventFilter(this);
+
     loadData();
 }
 
 void AdminWindow::loadData() {
-    m_table->setRowCount(0);
+    try {
+        m_table->setRowCount(0);
 
-    std::ifstream file(m_db->filename, std::ios::binary);
-    if (!file.is_open()) {
-        showError(this, "Не удалось открыть файл базы данных.");
-        return;
-    }
-
-    Data temp{};
-    int row = 0;
-    bool isEmpty = true;
-    
-    while (file.read(reinterpret_cast<char*>(&temp), sizeof(Data))) {
-        isEmpty = false;
-        m_table->insertRow(row);
-
-        const QString login = QString::fromUtf8(temp.Login, boundedLoginLen(temp.Login));
-        m_table->setItem(row, 0, createLoginItem(login, m_currentUser));
-
-        QString roleStr;
-        if (temp.IsSuperAdmin) {
-            roleStr = "Главный администратор";
-        } else if (temp.Role == ROLE_ADMIN) {
-            roleStr = "Администратор";
-        } else {
-            roleStr = "Пользователь";
+        std::ifstream file(m_db->filename, std::ios::binary);
+        if (!file.is_open()) {
+            showError(this, "Не удалось открыть файл базы данных.");
+            return;
         }
 
-        m_table->setItem(row, 1, new QTableWidgetItem(roleStr));
-
-        bool isBlocked = isEffectivelyBlocked(temp);
-        m_table->setItem(row, 2, new QTableWidgetItem(isBlocked ? "Да" : "Нет"));
-        m_table->setItem(row, 3, new QTableWidgetItem(QString::number(temp.FailedAttempts)));
-        row++;
-    }
-
-    if (isEmpty) {
-        QMessageBox::information(this, "Информация", "База данных пуста.");
-    }
-}
-
-void AdminWindow::searchUsers() {
-    QString query = m_searchEdit->text().trimmed();
-    if (query.isEmpty()) {
-        loadData();
-        return;
-    }
-
-    m_table->setRowCount(0);
-    std::ifstream file(m_db->filename, std::ios::binary);
-    if (!file.is_open()) {
-        return;
-    }
-
-    Data temp{};
-    int row = 0;
-    bool foundAny = false;
-
-    while (file.read(reinterpret_cast<char*>(&temp), sizeof(Data))) {
-        const QString login = QString::fromUtf8(temp.Login, boundedLoginLen(temp.Login));
+        Data temp{};
+        int row = 0;
+        bool isEmpty = true;
         
-        if (login.contains(query, Qt::CaseInsensitive)) {
-            foundAny = true;
-            m_table->insertRow(row);
-            m_table->setItem(row, 0, createLoginItem(login, m_currentUser));
-
-            QString roleStr;
-            if (temp.IsSuperAdmin) {
-                roleStr = "Главный администратор";
-            } else if (temp.Role == ROLE_ADMIN) {
-                roleStr = "Администратор";
-            } else {
-                roleStr = "Пользователь";
-            }
-            m_table->setItem(row, 1, new QTableWidgetItem(roleStr));
-
-            bool isBlocked = isEffectivelyBlocked(temp);
-            m_table->setItem(row, 2, new QTableWidgetItem(isBlocked ? "Да" : "Нет"));
-            m_table->setItem(row, 3, new QTableWidgetItem(QString::number(temp.FailedAttempts)));
-            row++;
-        }
-    }
-
-    if (!foundAny) {
-        QMessageBox::information(this, "Поиск", "Совпадений не найдено.");
-    }
-}
-
-void AdminWindow::filterBlockedUsers() {
-    m_table->setRowCount(0);
-    std::ifstream file(m_db->filename, std::ios::binary);
-    if (!file.is_open()) {
-        return;
-    }
-
-    Data temp{};
-    int row = 0;
-    bool foundAny = false;
-
-    while (file.read(reinterpret_cast<char*>(&temp), sizeof(Data))) {
-        bool isBlocked = isEffectivelyBlocked(temp);
-        
-        if (isBlocked) {
-            foundAny = true;
+        while (file.read(reinterpret_cast<char*>(&temp), sizeof(Data))) {
+            isEmpty = false;
             m_table->insertRow(row);
 
             const QString login = QString::fromUtf8(temp.Login, boundedLoginLen(temp.Login));
@@ -519,355 +433,516 @@ void AdminWindow::filterBlockedUsers() {
             } else {
                 roleStr = "Пользователь";
             }
+
             m_table->setItem(row, 1, new QTableWidgetItem(roleStr));
 
-            m_table->setItem(row, 2, new QTableWidgetItem("Да"));
+            bool isBlocked = isEffectivelyBlocked(temp);
+            m_table->setItem(row, 2, new QTableWidgetItem(isBlocked ? "Да" : "Нет"));
             m_table->setItem(row, 3, new QTableWidgetItem(QString::number(temp.FailedAttempts)));
             row++;
         }
-    }
 
-    if (!foundAny) {
-        QMessageBox::information(this, "Фильтр", "Заблокированных пользователей нет.");
-        loadData();
+        if (isEmpty) {
+            QMessageBox::information(this, "Информация", "База данных пуста.");
+        }
+    }
+    catch (const std::exception& e) {
+        showError(this, QString("Непредвиденная ошибка: %1").arg(QString::fromUtf8(e.what())));
+    }
+    catch (...) {
+        showError(this, "Непредвиденная ошибка при загрузке данных.");
     }
 }
 
-void AdminWindow::deleteSelectedUser() {
-    int row = m_table->currentRow();
-    if (row < 0) {
-        showError(this, "Выберите пользователя для удаления.");
-        return;
-    }
-
-    std::string login = m_table->item(row, 0)->data(Qt::UserRole).toString().toStdString();
-    Data targetUser{};
-    
-    if (!m_db->getUser(login.c_str(), targetUser)) {
-        showError(this, "Ошибка: Пользователь не найден в базе.");
-        return;
-    }
-
-    if (targetUser.IsSuperAdmin) {
-        if (login == std::string(m_currentUser.Login)) {
-            showError(this, "Вы не можете удалить самого себя (Главного администратора)!");
-        } else {
-            showError(this, "Нельзя удалить Главного администратора!");
+void AdminWindow::searchUsers() {
+    try {
+        QString query = m_searchEdit->text().trimmed();
+        if (query.isEmpty()) {
+            loadData();
+            return;
         }
-        return;
-    }
 
-    if (login == std::string(m_currentUser.Login)) {
-        showError(this, "Вы не можете удалить самого себя!");
-        return;
-    }
-
-    if (targetUser.Role == ROLE_ADMIN && !m_currentUser.IsSuperAdmin) {
-        showError(this, "Только Главный администратор может удалять других администраторов!");
-        return;
-    }
-
-    if (targetUser.Role == ROLE_ADMIN) {
-        int adminCount = 0;
+        m_table->setRowCount(0);
         std::ifstream file(m_db->filename, std::ios::binary);
         if (!file.is_open()) {
-            showError(this, "Не удалось открыть файл базы данных для проверки.");
             return;
         }
 
         Data temp{};
+        int row = 0;
+        bool foundAny = false;
+
         while (file.read(reinterpret_cast<char*>(&temp), sizeof(Data))) {
-            if (temp.Role == ROLE_ADMIN) {
-                adminCount++;
+            const QString login = QString::fromUtf8(temp.Login, boundedLoginLen(temp.Login));
+            
+            if (login.contains(query, Qt::CaseInsensitive)) {
+                foundAny = true;
+                m_table->insertRow(row);
+                m_table->setItem(row, 0, createLoginItem(login, m_currentUser));
+
+                QString roleStr;
+                if (temp.IsSuperAdmin) {
+                    roleStr = "Главный администратор";
+                } else if (temp.Role == ROLE_ADMIN) {
+                    roleStr = "Администратор";
+                } else {
+                    roleStr = "Пользователь";
+                }
+                m_table->setItem(row, 1, new QTableWidgetItem(roleStr));
+
+                bool isBlocked = isEffectivelyBlocked(temp);
+                m_table->setItem(row, 2, new QTableWidgetItem(isBlocked ? "Да" : "Нет"));
+                m_table->setItem(row, 3, new QTableWidgetItem(QString::number(temp.FailedAttempts)));
+                row++;
             }
         }
 
-        if (adminCount <= 1) {
-            showError(this, "Нельзя удалить последнего администратора!");
-            return;
+        if (!foundAny) {
+            QMessageBox::information(this, "Поиск", "Совпадений не найдено.");
         }
     }
+    catch (const std::exception& e) {
+        showError(this, QString("Непредвиденная ошибка: %1").arg(QString::fromUtf8(e.what())));
+    }
+    catch (...) {
+        showError(this, "Непредвиденная ошибка при поиске.");
+    }
+}
 
-    QMessageBox msgBox(this);
-    msgBox.setWindowTitle("Подтверждение");
-    msgBox.setText(QString("Вы уверены, что хотите удалить пользователя '%1'?").arg(QString::fromStdString(login)));
-    msgBox.setIcon(QMessageBox::Question);
-    QAbstractButton* yesBtn = msgBox.addButton("Да", QMessageBox::YesRole);
-    QAbstractButton* noBtn = msgBox.addButton("Нет", QMessageBox::NoRole);
-    msgBox.setDefaultButton(qobject_cast<QPushButton*>(noBtn));
-    msgBox.exec();
-
-    if (msgBox.clickedButton() == yesBtn) {
-        if (m_db->deleteUser(login.c_str())) {
-            QMessageBox::information(this, "Успех", "Пользователь удален.");
-            loadData();
-        } else {
-            showError(this, "Не удалось удалить пользователя.");
+void AdminWindow::filterBlockedUsers() {
+    try {
+        m_table->setRowCount(0);
+        std::ifstream file(m_db->filename, std::ios::binary);
+        if (!file.is_open()) {
+            return;
         }
+
+        Data temp{};
+        int row = 0;
+        bool foundAny = false;
+
+        while (file.read(reinterpret_cast<char*>(&temp), sizeof(Data))) {
+            bool isBlocked = isEffectivelyBlocked(temp);
+            
+            if (isBlocked) {
+                foundAny = true;
+                m_table->insertRow(row);
+
+                const QString login = QString::fromUtf8(temp.Login, boundedLoginLen(temp.Login));
+                m_table->setItem(row, 0, createLoginItem(login, m_currentUser));
+
+                QString roleStr;
+                if (temp.IsSuperAdmin) {
+                    roleStr = "Главный администратор";
+                } else if (temp.Role == ROLE_ADMIN) {
+                    roleStr = "Администратор";
+                } else {
+                    roleStr = "Пользователь";
+                }
+                m_table->setItem(row, 1, new QTableWidgetItem(roleStr));
+
+                m_table->setItem(row, 2, new QTableWidgetItem("Да"));
+                m_table->setItem(row, 3, new QTableWidgetItem(QString::number(temp.FailedAttempts)));
+                row++;
+            }
+        }
+
+        if (!foundAny) {
+            QMessageBox::information(this, "Фильтр", "Заблокированных пользователей нет.");
+            loadData();
+        }
+    }
+    catch (const std::exception& e) {
+        showError(this, QString("Непредвиденная ошибка: %1").arg(QString::fromUtf8(e.what())));
+    }
+    catch (...) {
+        showError(this, "Непредвиденная ошибка при фильтрации.");
+    }
+}
+
+void AdminWindow::deleteSelectedUser() {
+    try {
+        int row = m_table->currentRow();
+        if (row < 0) {
+            showError(this, "Выберите пользователя для удаления.");
+            return;
+        }
+
+        std::string login = m_table->item(row, 0)->data(Qt::UserRole).toString().toStdString();
+        Data targetUser{};
+        
+        if (!m_db->getUser(login.c_str(), targetUser)) {
+            showError(this, "Ошибка: Пользователь не найден в базе.");
+            return;
+        }
+
+        if (targetUser.IsSuperAdmin) {
+            if (login == std::string(m_currentUser.Login)) {
+                showError(this, "Вы не можете удалить самого себя (Главного администратора)!");
+            } else {
+                showError(this, "Нельзя удалить Главного администратора!");
+            }
+            return;
+        }
+
+        if (login == std::string(m_currentUser.Login)) {
+            showError(this, "Вы не можете удалить самого себя!");
+            return;
+        }
+
+        if (targetUser.Role == ROLE_ADMIN && !m_currentUser.IsSuperAdmin) {
+            showError(this, "Только Главный администратор может удалять других администраторов!");
+            return;
+        }
+
+        if (targetUser.Role == ROLE_ADMIN) {
+            int adminCount = 0;
+            std::ifstream file(m_db->filename, std::ios::binary);
+            if (!file.is_open()) {
+                showError(this, "Не удалось открыть файл базы данных для проверки.");
+                return;
+            }
+
+            Data temp{};
+            while (file.read(reinterpret_cast<char*>(&temp), sizeof(Data))) {
+                if (temp.Role == ROLE_ADMIN) {
+                    adminCount++;
+                }
+            }
+
+            if (adminCount <= 1) {
+                showError(this, "Нельзя удалить последнего администратора!");
+                return;
+            }
+        }
+
+        QMessageBox msgBox(this);
+        msgBox.setWindowTitle("Подтверждение");
+        msgBox.setText(QString("Вы уверены, что хотите удалить пользователя '%1'?").arg(QString::fromStdString(login)));
+        msgBox.setIcon(QMessageBox::Question);
+        QAbstractButton* yesBtn = msgBox.addButton("Да", QMessageBox::YesRole);
+        QAbstractButton* noBtn = msgBox.addButton("Нет", QMessageBox::NoRole);
+        msgBox.setDefaultButton(qobject_cast<QPushButton*>(noBtn));
+        msgBox.exec();
+
+        if (msgBox.clickedButton() == yesBtn) {
+            if (m_db->deleteUser(login.c_str())) {
+                QMessageBox::information(this, "Успех", "Пользователь удален.");
+                loadData();
+            } else {
+                showError(this, "Не удалось удалить пользователя.");
+            }
+        }
+    }
+    catch (const std::exception& e) {
+        showError(this, QString("Непредвиденная ошибка: %1").arg(QString::fromUtf8(e.what())));
+    }
+    catch (...) {
+        showError(this, "Непредвиденная ошибка при удалении.");
     }
 }
 
 void AdminWindow::editSelectedUser() {
-    int row = m_table->currentRow();
-    if (row < 0) {
-        showError(this, "Выберите пользователя для изменения.");
-        return;
-    }
-
-    std::string login = m_table->item(row, 0)->data(Qt::UserRole).toString().toStdString();
-    Data user{};
-    
-    if (!m_db->getUser(login.c_str(), user)) {
-        showError(this, "Ошибка: Пользователь не найден в базе.");
-        return;
-    }
-
-    const bool isSelf = (login == std::string(m_currentUser.Login));
-
-    if (user.IsSuperAdmin && !m_currentUser.IsSuperAdmin) {
-        showError(this, "Вы не можете изменять данные Главного администратора!");
-        return;
-    }
-
-    if (user.Role == ROLE_ADMIN && !m_currentUser.IsSuperAdmin && !isSelf) {
-        showError(this, "Только Главный администратор может изменять других администраторов!");
-        return;
-    }
-
-    QStringList options;
-    if (user.IsSuperAdmin) {
-        options << "Сменить пароль";
-    } else if (user.Role == ROLE_ADMIN) {
-        if (isSelf) {
-            options << "Сменить пароль"; 
-        } else {
-            options << "Сменить роль" << "Заблокировать / Разблокировать" << "Сменить пароль";
-        }
-    } else {
-        if (m_currentUser.IsSuperAdmin) {
-            options << "Сменить роль" << "Заблокировать / Разблокировать" << "Сменить пароль";
-        } else {
-            options << "Заблокировать / Разблокировать" << "Сменить пароль";
-        }
-    }
-
-    QInputDialog choiceDialog(this);
-    choiceDialog.setWindowTitle("Изменение");
-    choiceDialog.setLabelText("Что вы хотите изменить для " + QString::fromStdString(login) + "?");
-    choiceDialog.setComboBoxItems(options);
-    choiceDialog.setOkButtonText("Выбрать");
-    choiceDialog.setCancelButtonText("Отмена");
-
-    if (choiceDialog.exec() != QDialog::Accepted) {
-        return;
-    }
-    
-    QString choice = choiceDialog.textValue();
-
-    if (choice == "Сменить роль") {
-        if (user.IsSuperAdmin) {
-            showError(this, "Нельзя изменить роль Главного администратора!");
+    try {
+        int row = m_table->currentRow();
+        if (row < 0) {
+            showError(this, "Выберите пользователя для изменения.");
             return;
         }
 
-        QInputDialog roleDialog(this);
-        roleDialog.setWindowTitle("Роль");
-        roleDialog.setLabelText("Выберите новую роль:");
-        roleDialog.setComboBoxItems(QStringList() << "Пользователь" << "Администратор");
-        roleDialog.setComboBoxEditable(false);
-        roleDialog.setOkButtonText("Применить");
-        roleDialog.setCancelButtonText("Отмена");
-        roleDialog.setTextValue(user.Role == ROLE_ADMIN ? "Администратор" : "Пользователь");
+        std::string login = m_table->item(row, 0)->data(Qt::UserRole).toString().toStdString();
+        Data user{};
+        
+        if (!m_db->getUser(login.c_str(), user)) {
+            showError(this, "Ошибка: Пользователь не найден в базе.");
+            return;
+        }
 
-        if (roleDialog.exec() == QDialog::Accepted) {
-            QString newRole = roleDialog.textValue();
-            
-            if (!m_currentUser.IsSuperAdmin && newRole == "Администратор") {
-                showError(this, "Только Главный администратор может назначать администраторов!");
+        const bool isSelf = (login == std::string(m_currentUser.Login));
+
+        if (user.IsSuperAdmin && !m_currentUser.IsSuperAdmin) {
+            showError(this, "Вы не можете изменять данные Главного администратора!");
+            return;
+        }
+
+        if (user.Role == ROLE_ADMIN && !m_currentUser.IsSuperAdmin && !isSelf) {
+            showError(this, "Только Главный администратор может изменять других администраторов!");
+            return;
+        }
+
+        QStringList options;
+        if (user.IsSuperAdmin) {
+            options << "Сменить пароль";
+        } else if (user.Role == ROLE_ADMIN) {
+            if (isSelf) {
+                options << "Сменить пароль"; 
+            } else {
+                options << "Сменить роль" << "Заблокировать / Разблокировать" << "Сменить пароль";
+            }
+        } else {
+            if (m_currentUser.IsSuperAdmin) {
+                options << "Сменить роль" << "Заблокировать / Разблокировать" << "Сменить пароль";
+            } else {
+                options << "Заблокировать / Разблокировать" << "Сменить пароль";
+            }
+        }
+
+        QInputDialog choiceDialog(this);
+        choiceDialog.setWindowTitle("Изменение");
+        choiceDialog.setLabelText("Что вы хотите изменить для " + QString::fromStdString(login) + "?");
+        choiceDialog.setComboBoxItems(options);
+        choiceDialog.setOkButtonText("Выбрать");
+        choiceDialog.setCancelButtonText("Отмена");
+
+        if (choiceDialog.exec() != QDialog::Accepted) {
+            return;
+        }
+        
+        QString choice = choiceDialog.textValue();
+
+        if (choice == "Сменить роль") {
+            if (user.IsSuperAdmin) {
+                showError(this, "Нельзя изменить роль Главного администратора!");
                 return;
             }
 
-            if (user.Role == ROLE_ADMIN && newRole == "Пользователь") {
-                int adminCount = 0;
+            QInputDialog roleDialog(this);
+            roleDialog.setWindowTitle("Роль");
+            roleDialog.setLabelText("Выберите новую роль:");
+            roleDialog.setComboBoxItems(QStringList() << "Пользователь" << "Администратор");
+            roleDialog.setComboBoxEditable(false);
+            roleDialog.setOkButtonText("Применить");
+            roleDialog.setCancelButtonText("Отмена");
+            roleDialog.setTextValue(user.Role == ROLE_ADMIN ? "Администратор" : "Пользователь");
+
+            if (roleDialog.exec() == QDialog::Accepted) {
+                QString newRole = roleDialog.textValue();
+                
+                if (!m_currentUser.IsSuperAdmin && newRole == "Администратор") {
+                    showError(this, "Только Главный администратор может назначать администраторов!");
+                    return;
+                }
+
+                if (user.Role == ROLE_ADMIN && newRole == "Пользователь") {
+                    int adminCount = 0;
+                    std::ifstream file(m_db->filename, std::ios::binary);
+                    Data temp{};
+                    
+                    while (file.read(reinterpret_cast<char*>(&temp), sizeof(Data))) {
+                        if (temp.Role == ROLE_ADMIN) {
+                            adminCount++;
+                        }
+                    }
+                    
+                    if (adminCount <= 1) {
+                        showError(this, "Нельзя понизить последнего администратора!");
+                        return;
+                    }
+                }
+                
+                user.Role = (newRole == "Администратор") ? ROLE_ADMIN : ROLE_USER;
+            } else {
+                return;
+            }
+        } else if (choice == "Заблокировать / Разблокировать") {
+            if (isSelf) {
+                showError(this, "Вы не можете заблокировать самого себя!");
+                return;
+            }
+
+            if (user.IsSuperAdmin) {
+                showError(this, "Нельзя заблокировать Главного администратора!");
+                return;
+            }
+
+            if (user.Role == ROLE_ADMIN && !m_currentUser.IsSuperAdmin) {
+                showError(this, "Только Главный администратор может блокировать других администраторов!");
+                return;
+            }
+
+            if (user.Role == ROLE_ADMIN && user.IsBlocked == 0) {
+                int activeAdminCount = 0;
                 std::ifstream file(m_db->filename, std::ios::binary);
                 Data temp{};
                 
                 while (file.read(reinterpret_cast<char*>(&temp), sizeof(Data))) {
-                    if (temp.Role == ROLE_ADMIN) {
-                        adminCount++;
+                    if (temp.Role == ROLE_ADMIN && temp.IsBlocked == 0) {
+                        activeAdminCount++;
                     }
                 }
                 
-                if (adminCount <= 1) {
-                    showError(this, "Нельзя понизить последнего администратора!");
+                if (activeAdminCount <= 1) {
+                    showError(this, "Нельзя заблокировать последнего активного администратора!");
                     return;
                 }
             }
-            
-            user.Role = (newRole == "Администратор") ? ROLE_ADMIN : ROLE_USER;
-        } else {
-            return;
-        }
-    } else if (choice == "Заблокировать / Разблокировать") {
-        if (isSelf) {
-            showError(this, "Вы не можете заблокировать самого себя!");
-            return;
-        }
 
-        if (user.IsSuperAdmin) {
-            showError(this, "Нельзя заблокировать Главного администратора!");
-            return;
-        }
+            user.IsBlocked = user.IsBlocked ? 0 : 1;
 
-        if (user.Role == ROLE_ADMIN && !m_currentUser.IsSuperAdmin) {
-            showError(this, "Только Главный администратор может блокировать других администраторов!");
-            return;
-        }
-
-        if (user.Role == ROLE_ADMIN && user.IsBlocked == 0) {
-            int activeAdminCount = 0;
-            std::ifstream file(m_db->filename, std::ios::binary);
-            Data temp{};
-            
-            while (file.read(reinterpret_cast<char*>(&temp), sizeof(Data))) {
-                if (temp.Role == ROLE_ADMIN && temp.IsBlocked == 0) {
-                    activeAdminCount++;
-                }
-            }
-            
-            if (activeAdminCount <= 1) {
-                showError(this, "Нельзя заблокировать последнего активного администратора!");
-                return;
-            }
-        }
-
-        user.IsBlocked = user.IsBlocked ? 0 : 1;
-
-    
-        if (user.IsBlocked == 0) {
-            user.LockoutUntilEpochSec = 0;
-            user.FailedAttempts = 0;
-        }
-    } else if (choice == "Сменить пароль") {
-        const bool targetIsSelf        = (login == std::string(m_currentUser.Login));
-        const bool targetIsSuperAdmin  = user.IsSuperAdmin;
-        const bool targetIsAdmin       = (user.Role == ROLE_ADMIN);
-        const bool currentIsSuperAdmin = m_currentUser.IsSuperAdmin;
-
-        if (targetIsSuperAdmin && !targetIsSelf) {
-            showError(this, "Только сам Главный администратор может менять свой пароль!");
-            return;
-        }
         
-        if (targetIsAdmin && !currentIsSuperAdmin && !targetIsSelf) {
-            showError(this, "Только Главный администратор может менять пароль другим администраторам!");
-            return;
-        }
+            if (user.IsBlocked == 0) {
+                user.LockoutUntilEpochSec = 0;
+                user.FailedAttempts = 0;
+            }
+        } else if (choice == "Сменить пароль") {
+            const bool targetIsSelf        = (login == std::string(m_currentUser.Login));
+            const bool targetIsSuperAdmin  = user.IsSuperAdmin;
+            const bool targetIsAdmin       = (user.Role == ROLE_ADMIN);
+            const bool currentIsSuperAdmin = m_currentUser.IsSuperAdmin;
 
-        bool isAdminUser = (user.Role == ROLE_ADMIN || user.IsSuperAdmin);
-        ChangePasswordDialog dialog(login, isAdminUser, this);
-
-        if (dialog.exec() == QDialog::Accepted) {
-            std::string passStr = dialog.getPass();
-            
-            if (!hashUserPassword(passStr.c_str(), user)) {
-                showError(this, "Ошибка хеширования пароля.");
+            if (targetIsSuperAdmin && !targetIsSelf) {
+                showError(this, "Только сам Главный администратор может менять свой пароль!");
                 return;
             }
             
-            user.FailedAttempts = 0;
-            user.LockoutUntilEpochSec = 0;
+            if (targetIsAdmin && !currentIsSuperAdmin && !targetIsSelf) {
+                showError(this, "Только Главный администратор может менять пароль другим администраторам!");
+                return;
+            }
+
+            bool isAdminUser = (user.Role == ROLE_ADMIN || user.IsSuperAdmin);
+            ChangePasswordDialog dialog(login, isAdminUser, this);
+
+            if (dialog.exec() == QDialog::Accepted) {
+                std::string passStr = dialog.getPass();
+                
+                if (!hashUserPassword(passStr.c_str(), user)) {
+                    showError(this, "Ошибка хеширования пароля.");
+                    return;
+                }
+                
+                user.FailedAttempts = 0;
+                user.LockoutUntilEpochSec = 0;
+            } else {
+                return;
+            }
+        }
+
+        if (m_db->updateUser(login.c_str(), user)) {
+            QMessageBox::information(this, "Успех", "Данные пользователя обновлены.");
+            loadData();
         } else {
-            return;
+            showError(this, "Не удалось обновить пользователя.");
         }
     }
-
-    if (m_db->updateUser(login.c_str(), user)) {
-        QMessageBox::information(this, "Успех", "Данные пользователя обновлены.");
-        loadData();
-    } else {
-        showError(this, "Не удалось обновить пользователя.");
+    catch (const std::exception& e) {
+        showError(this, QString("Непредвиденная ошибка: %1").arg(QString::fromUtf8(e.what())));
+    }
+    catch (...) {
+        showError(this, "Непредвиденная ошибка при изменении пользователя.");
     }
 }
 
 void AdminWindow::showSecondFile() {
-    std::ifstream file("logs/admins_export.dat", std::ios::binary);
-    if (!file.is_open()) {
-        QMessageBox::information(this, "Информация", "Второй файл еще не создан или пуст.");
-        return;
-    }
-
-    QString content = "Содержимое второго файла (Администраторы):\n\n";
-    Data temp{};
-    int count = 0;
-    
-    while (file.read(reinterpret_cast<char*>(&temp), sizeof(Data))) {
-        content += QString::fromUtf8(temp.Login, boundedLoginLen(temp.Login)) + "\n";
-        count++;
-    }
-
-    if (count == 0) {
-        content += "(Файл пуст)";
-    }
-
-    QMessageBox::information(this, "Второй файл", content);
-}
-
-void AdminWindow::sortDatabase() {
-    m_table->sortItems(0, Qt::AscendingOrder);
-}
-
-void AdminWindow::showRiskAnalysis() {
-    int maxFails = m_db->getMaxFailedAttempts();
-
-    QString message = "Анализ защищенности БД:\n\n";
-    message += "Всего пользователей: " + QString::number(m_db->getUsersCount()) + "\n";
-    message += "Заблокировано (в т.ч. автоблокировка): " + QString::number(m_db->getBlockedCount()) + "\n";
-    message += "Макс. неудачных попыток: " + QString::number(maxFails) + "\n";
-
-    if (maxFails >= 5) {
-        message += "\nТекущий риск: КРИТИЧЕСКИЙ";
-    } else if (maxFails >= 3) {
-        message += "\nТекущий риск: ВЫСОКИЙ";
-    } else {
-        message += "\nТекущий риск: НИЗКИЙ";
-    }
-
-    QMessageBox::information(this, "Оценка рисков", message);
-}
-
-void AdminWindow::addUser() {
-    const bool canCreateAdmin = m_currentUser.IsSuperAdmin;
-    AddUserDialog dialog(m_db, canCreateAdmin, this);
-
-    if (dialog.exec() == QDialog::Accepted) {
-        std::string logStr = dialog.getLogin();
-        std::string passStr = dialog.getPass();
-        int role = dialog.getRole();
-
-        if (role == ROLE_ADMIN && !m_currentUser.IsSuperAdmin) {
-            showError(this, "Только Главный администратор может создавать администраторов.");
+    try {
+        std::ifstream file("logs/admins_export.dat", std::ios::binary);
+        if (!file.is_open()) {
+            QMessageBox::information(this, "Информация", "Второй файл еще не создан или пуст.");
             return;
         }
 
-        Data newUser{};
-        std::strncpy(newUser.Login, logStr.c_str(), sizeof(newUser.Login) - 1);
-        newUser.Role = role;
-        newUser.FailedAttempts = 0;
-        newUser.IsBlocked = 0;
-        newUser.IsSuperAdmin = false;
-        newUser.LockoutUntilEpochSec = 0;
-
-        if (hashUserPassword(passStr.c_str(), newUser)) {
-            if (m_db->addUser(newUser)) {
-                QMessageBox::information(this, "Успех", "Пользователь успешно добавлен в базу.");
-                loadData();
-            } else {
-                showError(this, "Пользователь с таким логином уже существует.");
-            }
-        } else {
-            showError(this, "Ошибка хеширования пароля.");
+        QString content = "Содержимое второго файла (Администраторы):\n\n";
+        Data temp{};
+        int count = 0;
+        
+        while (file.read(reinterpret_cast<char*>(&temp), sizeof(Data))) {
+            content += QString::fromUtf8(temp.Login, boundedLoginLen(temp.Login)) + "\n";
+            count++;
         }
+
+        if (count == 0) {
+            content += "(Файл пуст)";
+        }
+
+        QMessageBox::information(this, "Второй файл", content);
+    }
+    catch (const std::exception& e) {
+        showError(this, QString("Непредвиденная ошибка: %1").arg(QString::fromUtf8(e.what())));
+    }
+    catch (...) {
+        showError(this, "Непредвиденная ошибка при просмотре второго файла.");
+    }
+}
+
+void AdminWindow::sortDatabase() {
+    try {
+        m_table->sortItems(0, Qt::AscendingOrder);
+    }
+    catch (const std::exception& e) {
+        showError(this, QString("Непредвиденная ошибка: %1").arg(QString::fromUtf8(e.what())));
+    }
+    catch (...) {
+        showError(this, "Непредвиденная ошибка при сортировке.");
+    }
+}
+
+void AdminWindow::showRiskAnalysis() {
+    try {
+        int maxFails = m_db->getMaxFailedAttempts();
+
+        QString message = "Анализ защищенности БД:\n\n";
+        message += "Всего пользователей: " + QString::number(m_db->getUsersCount()) + "\n";
+        message += "Заблокировано (в т.ч. автоблокировка): " + QString::number(m_db->getBlockedCount()) + "\n";
+        message += "Макс. неудачных попыток: " + QString::number(maxFails) + "\n";
+
+        if (maxFails >= 5) {
+            message += "\nТекущий риск: КРИТИЧЕСКИЙ";
+        } else if (maxFails >= 3) {
+            message += "\nТекущий риск: ВЫСОКИЙ";
+        } else {
+            message += "\nТекущий риск: НИЗКИЙ";
+        }
+
+        QMessageBox::information(this, "Оценка рисков", message);
+    }
+    catch (const std::exception& e) {
+        showError(this, QString("Непредвиденная ошибка: %1").arg(QString::fromUtf8(e.what())));
+    }
+    catch (...) {
+        showError(this, "Непредвиденная ошибка при анализе рисков.");
+    }
+}
+
+void AdminWindow::addUser() {
+    try {
+        const bool canCreateAdmin = m_currentUser.IsSuperAdmin;
+        AddUserDialog dialog(m_db, canCreateAdmin, this);
+
+        if (dialog.exec() == QDialog::Accepted) {
+            std::string logStr = dialog.getLogin();
+            std::string passStr = dialog.getPass();
+            int role = dialog.getRole();
+
+            if (role == ROLE_ADMIN && !m_currentUser.IsSuperAdmin) {
+                showError(this, "Только Главный администратор может создавать администраторов.");
+                return;
+            }
+
+            Data newUser{};
+            std::strncpy(newUser.Login, logStr.c_str(), sizeof(newUser.Login) - 1);
+            newUser.Role = role;
+            newUser.FailedAttempts = 0;
+            newUser.IsBlocked = 0;
+            newUser.IsSuperAdmin = false;
+            newUser.LockoutUntilEpochSec = 0;
+
+            if (hashUserPassword(passStr.c_str(), newUser)) {
+                if (m_db->addUser(newUser)) {
+                    QMessageBox::information(this, "Успех", "Пользователь успешно добавлен в базу.");
+                    loadData();
+                } else {
+                    showError(this, "Пользователь с таким логином уже существует.");
+                }
+            } else {
+                showError(this, "Ошибка хеширования пароля.");
+            }
+        }
+    }
+    catch (const std::exception& e) {
+        showError(this, QString("Непредвиденная ошибка: %1").arg(QString::fromUtf8(e.what())));
+    }
+    catch (...) {
+        showError(this, "Непредвиденная ошибка при добавлении пользователя.");
     }
 }
 
@@ -889,96 +964,112 @@ bool AdminWindow::eventFilter(QObject* obj, QEvent* event) {
 }
 
 void AdminWindow::handleInactivity() {
-    m_inactivityTimer->stop();
-    
-    QMessageBox::warning(this, "Безопасность", 
-        "Сеанс завершен из-за длительного бездействия.\n"
-        "Пожалуйста, авторизуйтесь снова.");
+    try {
+        m_inactivityTimer->stop();
+        
+        QMessageBox::warning(this, "Безопасность", 
+            "Сеанс завершен из-за длительного бездействия.\n"
+            "Пожалуйста, авторизуйтесь снова.");
 
-    LoginWindow* loginWin = new LoginWindow(m_db);
-    loginWin->setAttribute(Qt::WA_DeleteOnClose);
-    loginWin->show();
-    this->close();
+        LoginWindow* loginWin = new LoginWindow(m_db);
+        loginWin->setAttribute(Qt::WA_DeleteOnClose);
+        loginWin->show();
+        this->close();
+    }
+    catch (const std::exception& e) {
+        showError(this, QString("Непредвиденная ошибка: %1").arg(QString::fromUtf8(e.what())));
+    }
+    catch (...) {
+        showError(this, "Непредвиденная ошибка при завершении сеанса.");
+    }
 }
 
 void AdminWindow::showSecurityLogs() {
-    std::vector<LogEntry> logs = m_db->getAllLogs();
-    
-    if (logs.empty()) {
-        QMessageBox::information(this, "Журнал", "Событий безопасности пока нет.");
-        return;
+    try {
+        std::vector<LogEntry> logs = m_db->getAllLogs();
+        
+        if (logs.empty()) {
+            QMessageBox::information(this, "Журнал", "Событий безопасности пока нет.");
+            return;
+        }
+
+        QDialog* logDialog = new QDialog(this);
+        logDialog->setWindowTitle("Журнал событий безопасности");
+        logDialog->resize(850, 400);
+        QVBoxLayout* layout = new QVBoxLayout(logDialog);
+
+        QTableWidget* table = new QTableWidget(logDialog);
+        table->setColumnCount(5);
+        table->setHorizontalHeaderLabels({"Дата и время", "Событие", "Логин", "Оценка риска", "Блокировка (сек)"});
+        
+        table->verticalHeader()->setVisible(false);
+        
+        table->horizontalHeader()->setStretchLastSection(false);
+        table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+        table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+        table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+        table->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+        
+        logDialog->setStyleSheet(R"(
+            QDialog { background-color: #FFF9F2; }
+            QTableWidget { 
+                background-color: #FFF9F2; 
+                color: #66000E; 
+                border: 2px solid #66000E; 
+                border-radius: 5px; 
+                font-family: "LINE Seed KR"; 
+                font-size: 14px;
+            }
+            QHeaderView::section { 
+                background-color: #66000E; 
+                color: white; 
+                font-weight: bold; 
+                padding: 5px; 
+                border: 1px solid #FFF9F2; 
+                font-family: "LINE Seed KR";
+            }
+        )");
+
+        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+
+        table->setRowCount(logs.size());
+        
+        for (size_t i = 0; i < logs.size(); ++i) {
+            std::time_t t = static_cast<std::time_t>(logs[i].timestamp);
+            std::tm tmBuf{};
+
+            localtime_r(&t, &tmBuf);
+            
+            char timeStr[64];
+            std::strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M:%S", &tmBuf);
+
+            table->setItem(i, 0, new QTableWidgetItem(timeStr));
+            table->setItem(i, 1, new QTableWidgetItem(QString::fromUtf8(logs[i].eventType)));
+            table->setItem(i, 2, new QTableWidgetItem(QString::fromUtf8(logs[i].username)));
+            
+            QTableWidgetItem* riskItem = new QTableWidgetItem(QString::number(logs[i].riskScore));
+            
+           
+            if (logs[i].riskScore >= 10) {
+                riskItem->setForeground(QBrush(Qt::red));
+                riskItem->setFont(QFont("LINE Seed KR", 10, QFont::Bold));
+            } else if (logs[i].riskScore >= 5) {
+                riskItem->setForeground(QBrush(Qt::darkYellow));
+            }
+            
+            table->setItem(i, 3, riskItem);
+            table->setItem(i, 4, new QTableWidgetItem(QString::number(logs[i].lockoutSeconds)));
+        }
+
+        layout->addWidget(table);
+        logDialog->exec();
     }
-
-    QDialog* logDialog = new QDialog(this);
-    logDialog->setWindowTitle("Журнал событий безопасности");
-    logDialog->resize(850, 400);
-    QVBoxLayout* layout = new QVBoxLayout(logDialog);
-
-    QTableWidget* table = new QTableWidget(logDialog);
-    table->setColumnCount(5);
-    table->setHorizontalHeaderLabels({"Дата и время", "Событие", "Логин", "Оценка риска", "Блокировка (сек)"});
-    
-    table->verticalHeader()->setVisible(false);
-    
-    table->horizontalHeader()->setStretchLastSection(false);
-    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    table->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    
-    logDialog->setStyleSheet(R"(
-        QDialog { background-color: #FFF9F2; }
-        QTableWidget { 
-            background-color: #FFF9F2; 
-            color: #66000E; 
-            border: 2px solid #66000E; 
-            border-radius: 5px; 
-            font-family: "LINE Seed KR"; 
-            font-size: 14px;
-        }
-        QHeaderView::section { 
-            background-color: #66000E; 
-            color: white; 
-            font-weight: bold; 
-            padding: 5px; 
-            border: 1px solid #FFF9F2; 
-            font-family: "LINE Seed KR";
-        }
-    )");
-
-    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->setSelectionBehavior(QAbstractItemView::SelectRows);
-
-    table->setRowCount(logs.size());
-    
-    for (size_t i = 0; i < logs.size(); ++i) {
-        std::time_t t = static_cast<std::time_t>(logs[i].timestamp);
-        std::tm tmBuf{};
-
-        localtime_r(&t, &tmBuf);
-        
-        char timeStr[64];
-        std::strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M:%S", &tmBuf);
-
-        table->setItem(i, 0, new QTableWidgetItem(timeStr));
-        table->setItem(i, 1, new QTableWidgetItem(QString::fromUtf8(logs[i].eventType)));
-        table->setItem(i, 2, new QTableWidgetItem(QString::fromUtf8(logs[i].username)));
-        
-        QTableWidgetItem* riskItem = new QTableWidgetItem(QString::number(logs[i].riskScore));
-        
-       
-        if (logs[i].riskScore >= 10) {
-            riskItem->setForeground(QBrush(Qt::red));
-            riskItem->setFont(QFont("LINE Seed KR", 10, QFont::Bold));
-        } else if (logs[i].riskScore >= 5) {
-            riskItem->setForeground(QBrush(Qt::darkYellow));
-        }
-        
-        table->setItem(i, 3, riskItem);
-        table->setItem(i, 4, new QTableWidgetItem(QString::number(logs[i].lockoutSeconds)));
+    catch (const std::exception& e) {
+        showError(this, QString("Непредвиденная ошибка: %1").arg(QString::fromUtf8(e.what())));
     }
-
-    layout->addWidget(table);
-    logDialog->exec();
+    catch (...) {
+        showError(this, "Непредвиденная ошибка при просмотре журнала.");
+    }
 }

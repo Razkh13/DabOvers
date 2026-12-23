@@ -10,21 +10,96 @@
 #include <QDebug>        
 #include <QIcon>         
 #include <QLockFile>
+#include <QFileInfo>
 #include <string>
 #include <exception>
+#include <cstdlib>
+#include <sys/ptrace.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
 #include "GUI/LoginWindow.h"
 #include "Database/Database.h"
 #include <cstring>
 #include "Database/crypto.h"
 
+namespace {
+// Дополнительная проверка среды выполнения и прав бинарника
+bool checkRuntimeEnvironment() {
+#ifdef __linux__
+    QFile status("/proc/self/status");
+    if (status.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        const QByteArray data = status.readAll();
+        status.close();
+        const int idx = data.indexOf("TracerPid:");
+        if (idx >= 0) {
+            const int lineEnd = data.indexOf('\n', idx);
+            const QByteArray line = data.mid(idx + 10, lineEnd - idx - 10).trimmed();
+            if (line != "0") {
+                qWarning() << "Обнаружен отладчик (TracerPid не равен нулю)";
+                return false;
+            }
+        }
+    }
+
+    const char* vars[] = {
+        "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH",
+        "LD_DEBUG", "LD_DEBUG_OUTPUT", "LD_PROFILE",
+        "VALGRIND_OPTS"
+    };
+
+    for (const char* v : vars) {
+        const char* val = std::getenv(v);
+        if (val && val[0] != '\0') {
+            qWarning() << "Обнаружена подозрительная переменная окружения:" << v;
+            return false;
+        }
+    }
+
+    QFile maps("/proc/self/maps");
+    if (maps.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        while (!maps.atEnd()) {
+            const QString line = QString::fromUtf8(maps.readLine());
+            if (line.contains("/tmp/") || line.contains("/dev/shm/") || line.contains("vgpreload")) {
+                qWarning() << "Обнаружена подозрительная загруженная библиотека:" << line.trimmed();
+                maps.close();
+
+                return false;
+            }
+        }
+        maps.close();
+    }
+
+    const QString selfPath = QCoreApplication::applicationFilePath();
+    struct stat st{};
+    if (::stat(selfPath.toUtf8().constData(), &st) == 0) {
+        if (st.st_mode & S_IWOTH) {
+            qWarning() << "Исполняемый файл доступен на запись всем пользователям";
+            return false;
+        }
+    }
+#endif
+    return true;
+}
+}
+
 int main(int argc, char *argv[]) {
     try {
         QApplication app(argc, argv);
 
+        if (!checkRuntimeEnvironment()) {
+            QMessageBox::critical(nullptr, "Ошибка безопасности",
+                "Обнаружена подозрительная среда выполнения:\n"
+                "отладчик или внедрённые библиотеки.\n"
+                "Запуск программы остановлен.");
+            return 1;
+        }
+
+        ::prctl(PR_SET_DUMPABLE, 0);
+        ::prctl(PR_SET_NO_NEW_PRIVS, 1);
+
         QApplication::setApplicationName("DabOvers");
         QApplication::setDesktopFileName("DabOvers");
 
-        // Защита от одновременного запуска нескольких экземпляров
         QString lockPath = QDir::tempPath() + "/DabOvers.lock";
         QLockFile lockFile(lockPath);
         
@@ -93,12 +168,14 @@ int main(int argc, char *argv[]) {
 
         return app.exec();
     }
+    
     catch (const std::exception& e) {
         QMessageBox::critical(nullptr, "Критическая ошибка",
             QString("Непредвиденная ошибка: %1\nРабота программы остановлена.")
                 .arg(QString::fromUtf8(e.what())));
         return 1;
     }
+
     catch (...) {
         QMessageBox::critical(nullptr, "Критическая ошибка",
             "Неизвестная критическая ошибка.\nРабота программы остановлена.");

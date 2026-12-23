@@ -243,7 +243,11 @@ void Database::sortFileByLogin(bool ascending) {
         }
 
         file.seekg(0, ios::end);
-        int count = file.tellg() / sizeof(Data);
+        const auto pos = file.tellg();
+        if (pos == std::streampos(-1)) {
+            return;
+        }
+        int count = static_cast<int>(pos / sizeof(Data));
         if (count <= 1) {
             return;
         }
@@ -381,7 +385,10 @@ bool Database::isLoginDeleted(const char* login) {
 
         char buf[32];
         while (archive.read(reinterpret_cast<char*>(buf), sizeof(buf))) {
-            if (strcmp(buf, login) == 0) {
+            char safe[32];
+            std::memcpy(safe, buf, sizeof(safe));
+            safe[31] = '\0';
+            if (strcmp(safe, login) == 0) {
                 return true;
             }
         }
