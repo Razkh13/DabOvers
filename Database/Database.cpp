@@ -437,6 +437,7 @@ void Database::addLog(const LogEntry& entry) {
         }
         file.write(reinterpret_cast<const char*>(&entry), sizeof(LogEntry));
     }
+    
     catch (const std::exception& e) {
         std::cerr << "Database::addLog: " << e.what() << std::endl;
     }
